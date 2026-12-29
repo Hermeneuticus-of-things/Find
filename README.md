@@ -2,7 +2,7 @@
 
 Local file and Start menu search for Windows. Rust and SQLite index with a compact PowerShell / Windows Forms launcher.
 
-[Download Find 0.4.2 preview](https://github.com/Hermeneuticus-of-things/Find/releases/download/v0.4.2/Find-Setup.exe) · [SHA-256 and release notes](https://github.com/Hermeneuticus-of-things/Find/releases/tag/v0.4.2)
+> **Downloads paused.** Microsoft Defender quarantined a download of Find-Setup.exe as Trojan:Win32/Sabsik.EN.A!ml before the 0.4.2 upload. Both preview installers are withheld pending review. Keep protection enabled and do not restore quarantined files. GitHub update checks cannot retrieve a package during this pause.
 
 Windows x64 preview. Requires PowerShell 7 in Program Files. Unsigned installer. Find runs elevated and requests UAC on launch. Login startup is optional. New installs index local fixed drive names by default. Windows OCR only in this build. Upgrading a private build with optional Tesseract replaces that component. Back up your settings before upgrading.
 
