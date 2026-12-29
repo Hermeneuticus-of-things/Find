@@ -1,0 +1,4 @@
+/target/
+/.havis-search/
+/fixtures/run-*/
+/models/

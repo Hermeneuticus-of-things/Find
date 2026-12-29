@@ -1,0 +1,25 @@
+# Find
+
+Local file and Start menu search for Windows. Rust and SQLite index with a compact PowerShell / Windows Forms launcher.
+
+[Download Find 0.4.1 preview](https://github.com/Hermeneuticus-of-things/Find/releases/download/v0.4.1/Find-Setup.exe) · [SHA-256 and release notes](https://github.com/Hermeneuticus-of-things/Find/releases/tag/v0.4.1)
+
+Windows x64 preview. Requires PowerShell 7 in Program Files. Unsigned installer. Find runs elevated and requests UAC on launch. Login startup is optional. New installs index local fixed drive names by default. Windows OCR only in this build. Upgrading a private build with optional Tesseract replaces that component. Back up your settings before upgrading.
+
+Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) first. Run setup, start Find and use **Ctrl + Alt + F** or the tray icon. Type to search. Expand the bar to combine Apps, Names & paths, and Contents. Apps come from the Start menu. Enable content indexing for your selected folder before searching inside documents. Right-click the column header to choose visible fields. Windows controls tray overflow placement.
+
+The local catalog can contain sensitive paths and extracted text. Use only on trusted devices and with trusted documents. Search coverage depends on permissions, exclusions, extraction limits and installed OCR languages. Initial indexing can take time. No production NAS or Linux desktop support claimed.
+
+## Build on Windows x64
+
+Use Rust stable MSVC, Visual Studio C++ build tools, .NET Framework 4.x and PowerShell 7.
+
+    cargo build --locked --release -j 1
+    pwsh -NoProfile -File packaging/build.ps1 -Release
+    pwsh -NoProfile -File tests/install-check.ps1
+
+Output is target/Find-Setup.exe. The installer check uses a temporary installation with simulated login registration and process shutdown. The development packaging mode without -Release requires separately supplied OCR assets.
+
+## Licensing
+
+Find is MIT licensed. Adapted fuzzy matching from [Anything](https://github.com/prash-p/anything) retains its MIT notice in LICENSE-Anything.txt. See THIRD-PARTY-NOTICES.txt for dependency licenses. No Everything engine or external model weights are bundled.
