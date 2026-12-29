@@ -9,8 +9,8 @@ using System.Security.AccessControl;
 using System.Drawing;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("0.4.1.0")]
-[assembly: AssemblyFileVersion("0.4.1.0")]
+[assembly: AssemblyVersion("0.4.2.0")]
+[assembly: AssemblyFileVersion("0.4.2.0")]
 #if SETUP
 [assembly: AssemblyProduct("Find Setup")]
 #else
@@ -32,7 +32,13 @@ static class FindWindows {
    Application.EnableVisualStyles();
    if(!File.Exists(pwsh))throw new Exception("Este necesar PowerShell 7 în Program Files.");
 #if SETUP
-   Wizard();
+   if(arg=="--upgrade"){
+    if(!File.Exists(exe)||File.Exists(Path.Combine(root,@"target\debug\FindOcr.exe"))||
+       new Version(FileVersionInfo.GetVersionInfo(exe).FileVersion)>=Assembly.GetExecutingAssembly().GetName().Version)
+     throw new Exception("Use the interactive Find installer.");
+    Install(Registry.GetValue(@"HKEY_CURRENT_USER\"+run,"Find.Search.Desktop",null)!=null,false);
+    Process.Start(exe);
+   }else Wizard();
 #else
    if(!String.Equals(Application.ExecutablePath,exe,StringComparison.OrdinalIgnoreCase))throw new Exception("Pornește Find din Program Files.");
    string opt=arg=="--background"?" -Background":arg=="--settings"?" -Setup":arg=="--window"?" -Window":"";

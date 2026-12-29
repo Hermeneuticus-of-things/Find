@@ -2,13 +2,17 @@
 
 Local file and Start menu search for Windows. Rust and SQLite index with a compact PowerShell / Windows Forms launcher.
 
-[Download Find 0.4.1 preview](https://github.com/Hermeneuticus-of-things/Find/releases/download/v0.4.1/Find-Setup.exe) · [SHA-256 and release notes](https://github.com/Hermeneuticus-of-things/Find/releases/tag/v0.4.1)
+[Download Find 0.4.2 preview](https://github.com/Hermeneuticus-of-things/Find/releases/download/v0.4.2/Find-Setup.exe) · [SHA-256 and release notes](https://github.com/Hermeneuticus-of-things/Find/releases/tag/v0.4.2)
 
 Windows x64 preview. Requires PowerShell 7 in Program Files. Unsigned installer. Find runs elevated and requests UAC on launch. Login startup is optional. New installs index local fixed drive names by default. Windows OCR only in this build. Upgrading a private build with optional Tesseract replaces that component. Back up your settings before upgrading.
 
 Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows) first. Run setup, start Find and use **Ctrl + Alt + F** or the tray icon. Type to search. Expand the bar to combine Apps, Names & paths, and Contents. Apps come from the Start menu. Enable content indexing for your selected folder before searching inside documents. Right-click the column header to choose visible fields. Windows controls tray overflow placement.
 
 The local catalog can contain sensitive paths and extracted text. Use only on trusted devices and with trusted documents. Search coverage depends on permissions, exclusions, extraction limits and installed OCR languages. Initial indexing can take time. No production NAS or Linux desktop support claimed.
+
+## Updates
+
+Choose Check for updates (GitHub) in the HUD settings. This contacts GitHub on demand, includes previews and requires confirmation before downloading. Find checks the repository URL, GitHub asset SHA-256, product and version before starting setup. The digest does not replace publisher code signing. Local updates remain available.
 
 ## Build on Windows x64
 

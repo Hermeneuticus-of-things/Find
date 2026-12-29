@@ -131,6 +131,62 @@ function Test-FindPackage([string]$path,[string]$digest,[version]$current){
  $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($path)
  return $info.ProductName -eq 'Find Setup' -and [version]$info.FileVersion -gt $current
 }
+function Get-FindRelease($releases){
+ $r=$releases|Where-Object {!$_.draft -and $_.tag_name -cmatch '^v\d+\.\d+\.\d+$'}|Sort-Object {[version]$_.tag_name.Substring(1)} -Descending|Select-Object -First 1
+ if(!$r){throw 'No Find release'}
+ $a=@($r.assets|Where-Object name -ceq 'Find-Setup.exe')
+ $url="https://github.com/Hermeneuticus-of-things/Find/releases/download/$($r.tag_name)/Find-Setup.exe"
+ if($a.Count -ne 1 -or $a[0].browser_download_url -cne $url -or $a[0].digest -notmatch '^sha256:[a-f0-9]{64}$'){throw 'Invalid GitHub release'}
+ @{version=[version]($r.tag_name.Substring(1)+'.0');url=$url;hash=$a[0].digest.Substring(7);preview=$r.prerelease}
+}
+function Start-FindOnline{
+ if($script:findHttp){return}
+ $script:findHttp=[Net.Http.HttpClient]::new()
+ $script:findHttp.Timeout=[TimeSpan]::FromSeconds(60)
+ $script:findHttp.MaxResponseContentBufferSize=64MB
+ $script:findHttp.DefaultRequestHeaders.UserAgent.ParseAdd('Find-Windows/0.4.2')
+ $script:findInfo=$null
+ $script:findRequest=$script:findHttp.GetStringAsync('https://api.github.com/repos/Hermeneuticus-of-things/Find/releases')
+ $script:findPoll=[Windows.Forms.Timer]::new()
+ $script:findPoll.Interval=200
+ $script:findPoll.add_Tick({
+  if(!$script:findRequest.IsCompleted){return}
+  $script:findPoll.Stop()
+  try{
+   if(!$script:findInfo){
+    $script:findInfo=Get-FindRelease ($script:findRequest.GetAwaiter().GetResult()|ConvertFrom-Json -ErrorAction Stop)
+    if($script:findInfo.version -le $script:installedVersion){
+     [void][Windows.Forms.MessageBox]::Show($form,@('Find este la zi.','Find is up to date.','Find est à jour.','Find ist aktuell.','Find está actualizado.')[$locale.SelectedIndex],'Find')
+     return
+    }
+    $label="Find $($script:findInfo.version.ToString(3))"+$(if($script:findInfo.preview){' (Preview)'})
+    $prompt=@('Descarci și pornești instalarea?','Download and start setup?','Télécharger et installer ?','Herunterladen und installieren?','¿Descargar e instalar?')[$locale.SelectedIndex]
+    if([Windows.Forms.MessageBox]::Show($form,"$label — $prompt",'GitHub','YesNo','Question') -ne 'Yes'){return}
+    $script:findRequest=$script:findHttp.GetByteArrayAsync($script:findInfo.url)
+    $script:findPoll.Start()
+    return
+   }
+   $bytes=$script:findRequest.GetAwaiter().GetResult()
+   if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$bytes)) -ne $script:findInfo.hash){throw 'SHA-256 mismatch'}
+   $stage=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) ('Find-Update-'+[guid]::NewGuid().ToString('N'))
+   [void][IO.Directory]::CreateDirectory($stage)
+   $target=Join-Path $stage 'Find-Setup.exe'
+   [IO.File]::WriteAllBytes($target,$bytes)
+   if(!(Test-FindPackage $target $script:findInfo.hash $script:installedVersion) -or [version][Diagnostics.FileVersionInfo]::GetVersionInfo($target).FileVersion -ne $script:findInfo.version){throw 'Invalid Find installer'}
+   [void][Diagnostics.Process]::Start($target)
+   $state.quit=$true
+   $form.Close()
+  }catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Find - GitHub')}
+  finally{
+   if(!$script:findPoll.Enabled){
+    $script:findPoll.Dispose()
+    $script:findHttp.Dispose()
+    $script:findHttp=$script:findRequest=$null
+   }
+  }
+ })
+ $script:findPoll.Start()
+}
 function Start-FindUpdate{
  $pick=[Windows.Forms.OpenFileDialog]::new()
  $pick.Filter='Find|Find-Setup.exe'
@@ -176,6 +232,8 @@ function New-FindMenus{
  }
  if($env:FIND_INSTALLED -eq '1'){
  $script:installedVersion=[version][Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PSScriptRoot Find.exe)).FileVersion
+ $online=$menu.Items.Add(@('Verifică actualizările','Check for updates','Rechercher des mises à jour','Nach Updates suchen','Buscar actualizaciones')[$locale.SelectedIndex]+' (GitHub)')
+ $online.add_Click({Start-FindOnline})
  $update=$menu.Items.Add((@('Actualizare locală','Local update','Mise à jour locale','Lokales Update','Actualización local')[$locale.SelectedIndex])+"…  ·  v$($script:installedVersion.ToString(3))")
  $update.add_Click({Start-FindUpdate})
  $script:runPath='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
