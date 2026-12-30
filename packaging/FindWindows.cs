@@ -9,8 +9,8 @@ using System.Security.AccessControl;
 using System.Drawing;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("0.5.1.0")]
-[assembly: AssemblyFileVersion("0.5.1.0")]
+[assembly: AssemblyVersion("0.5.2.0")]
+[assembly: AssemblyFileVersion("0.5.2.0")]
 #if SETUP
 [assembly: AssemblyProduct("Find Setup")]
 #else
@@ -37,7 +37,7 @@ static class FindWindows {
        new Version(FileVersionInfo.GetVersionInfo(exe).FileVersion)>=Assembly.GetExecutingAssembly().GetName().Version)
      throw new Exception("Use the interactive Find installer.");
     Install(Registry.GetValue(@"HKEY_CURRENT_USER\"+run,"Find.Search.Desktop",null)!=null,false);
-    Process.Start(exe);
+    Process.Start(exe,"--background");
    }else Wizard();
 #else
    if(!String.Equals(Application.ExecutablePath,exe,StringComparison.OrdinalIgnoreCase))throw new Exception("Pornește Find din Program Files.");
@@ -135,14 +135,14 @@ static class FindWindows {
   var f=new Form{Text="Instalare Find",ClientSize=new Size(570,370),StartPosition=FormStartPosition.CenterScreen,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog,BackColor=Color.FromArgb(24,25,27),ForeColor=Color.FromArgb(205,208,213),Font=new Font("Segoe UI",11)};
   f.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
   var title=new Label{Text="Find",Font=new Font("Segoe UI",22),Left=26,Top=22,Width=510,Height=54};
-  var body=new Label{Text="Caută în fișiere și programe cu Ctrl + Alt + F.\n\nImplicit, Find indexează numele pe toate discurile locale. Find va cere drepturi de administrator la fiecare pornire.",Left=30,Top=90,Width=508,Height=120};
+  var body=new Label{Text="Caută în fișiere și programe cu Ctrl + Alt + F.\n\nFind pornește în fundal după instalare și indexează numele pe discurile locale. Find va cere drepturi de administrator la fiecare pornire.",Left=30,Top=90,Width=508,Height=120};
   var boot=new CheckBox{Text="Pornește la autentificarea în Windows (cu acord UAC)",Left=30,Top=223,Width=520,Height=44,Checked=true};
   var ocr=new CheckBox{Text="Include OCR local multilingv Tesseract (6 limbi)",Left=30,Top=256,Width=510,Height=34,Checked=true};
   if(Directory.Exists(root)){
    title.Text="Actualizare Find";
    boot.Checked=Registry.GetValue(@"HKEY_CURRENT_USER\"+run,"Find.Search.Desktop",null)!=null;
    ocr.Checked=File.Exists(Path.Combine(root,@"target\debug\FindOcr.exe"));
-   body.Text="Find se închide automat când apeși Instalează. Se păstrează indexul și setările. Poți modifica opțiunile de mai jos.";
+   body.Text="Find se închide la instalare și repornește în fundal. Se păstrează indexul și setările. Poți modifica opțiunile de mai jos.";
   }
   if(Array.IndexOf(Assembly.GetExecutingAssembly().GetManifestResourceNames(),"runtime")<0){ocr.Checked=false;ocr.Visible=false;}
   var next=new Button{Text="Continuă",Left=350,Top=300,Width=184,Height=42,ForeColor=Color.FromArgb(251,146,60)};
@@ -155,9 +155,15 @@ static class FindWindows {
     next.Enabled=false;cancel.Enabled=false;f.UseWaitCursor=true;
     try{Install(boot.Checked,ocr.Checked);}catch(Exception err){MessageBox.Show(err.Message,"Find");return;}
     finally{next.Enabled=true;cancel.Enabled=true;f.UseWaitCursor=false;}
-    step++;ocr.Hide();boot.Hide();cancel.Hide();title.Text="Find este instalat";body.Text="Find va folosi setările salvate sau toate discurile locale pentru o instalare nouă.";next.Text="Pornește Find";return;
+    step++;ocr.Hide();boot.Hide();cancel.Hide();title.Text="Find este instalat";
+    next.Text="Închide";
+    try{
+     Process.Start(exe,"--background");
+     body.Text="Find pornește în fundal. Apasă Ctrl + Alt + F sau folosește pictograma Find din zona de notificări.\n\nLa prima instalare se indexează numele. Pentru text și OCR, alege sursele din Setări.";
+    }catch(Exception err){body.Text="Pornește Find din meniul Start.\n"+err.Message;}
+    return;
    }
-   Process.Start(exe);f.Close();
+   f.Close();
   };
   f.Controls.AddRange(new Control[]{title,body,boot,ocr,next,cancel});Application.Run(f);
  }

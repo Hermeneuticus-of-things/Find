@@ -4,7 +4,13 @@ Local file and Start menu search for Windows. Rust and SQLite index with a compa
 
 > **Downloads paused.** Microsoft Defender quarantined a download of Find-Setup.exe as Trojan:Win32/Sabsik.EN.A!ml before the 0.4.2 upload. Both preview installers are withheld pending review. Keep protection enabled and do not restore quarantined files. GitHub update checks cannot retrieve a package during this pause.
 
-## 0.5.1 source preview
+## 0.5.2 source preview
+
+Setup starts the resident HUD in the background after installation or upgrade. Login startup is optional and still requires Windows approval. Press Esc to hide the HUD while indexing continues. Quit stops the workers. New installs index names by default. Choose trusted sources and opt into content and OCR from settings. This is a per-session application.
+
+On Windows, tests/background.ps1 exercises the release worker without a visible window, using a generated image, an isolated catalog and the local Windows OCR language pack.
+
+## 0.5.1 extension filters
 
 In the desktop search bar, type .exe to list executable filenames only. A text file mentioning .exe or a file named program.exe.txt is excluded. Extension matching ignores case. Use .jpg .jpeg for either suffix, holiday .jpg to narrow a search, or .tar.gz for a compound suffix. A single unprefixed word matching an indexed extension also filters by type. Quote it ("log") for a word search.
 
