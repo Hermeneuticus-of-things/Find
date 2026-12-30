@@ -85,9 +85,78 @@ pub fn serve(
     host: &str,
     scope: Option<(&std::path::Path, &str)>,
 ) -> std::io::Result<()> {
-    let mut listing = havis_search_core::catalog::listing::Listing::default();
-    let mut input = std::io::stdin().lock();
-    let mut output = std::io::stdout().lock();
+    exchange(
+        db,
+        host,
+        scope,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
+}
+fn valid_listing(r: &Value) -> bool {
+    let page = r["method"] == "page";
+    let Some(obj) = r.as_object() else {
+        return false;
+    };
+    if obj.keys().any(|k| {
+        !matches!(k.as_str(), "id" | "version" | "method" | "offset")
+            && (page || !matches!(k.as_str(), "query" | "sort" | "mode" | "ext" | "since"))
+    }) {
+        return false;
+    }
+    if !r
+        .get("offset")
+        .map_or(!page, |v| v.as_u64().is_some_and(|x| x <= i32::MAX as u64))
+    {
+        return false;
+    }
+    if page {
+        return true;
+    }
+    let Some(q) = r["query"].as_str() else {
+        return false;
+    };
+    if q.len() > 512
+        || q.contains('\0')
+        || !matches!(r["mode"].as_str(), Some("names" | "preview" | "auto"))
+        || (r["mode"] != "preview" && q.split_whitespace().count() > 32)
+    {
+        return false;
+    }
+    if let Some(ext) = r.get("ext") {
+        let Some(e) = ext.as_str() else { return false };
+        if e.len() > 256
+            || (!e.is_empty()
+                && e.split(',').any(|part| {
+                    part.is_empty()
+                        || !part
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+                }))
+        {
+            return false;
+        }
+    }
+    if let Some(sort) = r.get("sort") {
+        let Some(k) = sort.as_str() else { return false };
+        if !matches!(
+            k.strip_prefix('-').unwrap_or(k),
+            "name" | "path" | "size" | "mtime" | "ext"
+        ) {
+            return false;
+        }
+    }
+    r.get("since")
+        .map_or(true, |v| v.as_i64().is_some_and(|n| n >= 0))
+}
+fn exchange(
+    db: Option<&Catalog>,
+    host: &str,
+    scope: Option<(&std::path::Path, &str)>,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> std::io::Result<()> {
+    let mut listing: Option<havis_search_core::catalog::listing::Listing> = None;
     loop {
         let mut frame = Vec::new();
         if input.by_ref().take(8193).read_until(b'\n', &mut frame)? == 0 {
@@ -111,7 +180,12 @@ pub fn serve(
         {
             let result = (|| -> Result<Value, Box<dyn std::error::Error>> {
                 if r["method"] == "browse" {
-                    listing = Default::default();
+                    listing = None;
+                }
+                if !valid_listing(&r) {
+                    return Err("invalid listing".into());
+                }
+                if r["method"] == "browse" {
                     let q = r["query"].as_str().ok_or("query")?;
                     let mode = r["mode"].as_str().ok_or("scope")?;
                     let ext = r["ext"].as_str().unwrap_or("");
@@ -149,9 +223,9 @@ pub fn serve(
                         next.collect(db.ok_or("no catalog")?, "", q, mode, ext, since)?
                     }
                     next.sort(r["sort"].as_str().unwrap_or("name"));
-                    listing = next;
+                    listing = Some(next);
                 }
-                listing.page(
+                listing.as_ref().ok_or("no listing")?.page(
                     r["offset"].as_u64().unwrap_or_default() as usize,
                     db,
                     scope.map(|s| s.0),
@@ -218,4 +292,85 @@ pub fn serve(
         output.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod resilience {
+    use super::*;
+    fn ask(data: &[u8]) -> Vec<Value> {
+        let mut out = Vec::new();
+        exchange(
+            None,
+            "desktop",
+            Some((std::path::Path::new("."), "")),
+            data,
+            &mut out,
+        )
+        .unwrap();
+        out.lines()
+            .map(|s| serde_json::from_str(&s.unwrap()).unwrap())
+            .collect()
+    }
+    #[test]
+    fn invalid_filters() {
+        let mut data = String::new();
+        for (key, value) in [
+            ("root", json!("Y:/")),
+            ("ext", json!(false)),
+            ("ext", json!(",,")),
+            ("ext", json!("*.txt")),
+            ("sort", json!("--size")),
+            ("since", json!(-1)),
+            ("since", json!("yesterday")),
+            ("offset", json!(-1)),
+            ("mode", json!("garbage")),
+            ("query", json!("a".repeat(513))),
+            ("query", json!("a\u{0}b")),
+            ("query", json!("a ".repeat(33))),
+        ] {
+            let mut req = json!({"id":1,"version":1,"method":"browse","mode":"names","query":""});
+            req[key] = value;
+            data += &format!("{req}\n");
+        }
+        let replies = ask(data.as_bytes());
+        assert_eq!(
+            replies.iter().filter(|v| v.get("error").is_some()).count(),
+            12
+        );
+    }
+    #[test]
+    fn recovery() {
+        let mut data = Vec::new();
+        for _ in 0..250 {
+            data.extend_from_slice(b"\xff\n{\n[]\n{\"id\":1,\"version\":1,\"method\":\"delete\"}\n{\"id\":2,\"version\":1,\"method\":\"capabilities\"}\n");
+        }
+        let replies = ask(&data);
+        assert_eq!(replies.len(), 1250);
+        for block in replies.chunks_exact(5) {
+            assert!(block[..4].iter().all(|v| v.get("error").is_some()));
+            assert_eq!(block[4]["result"]["readOnly"], true);
+        }
+        assert_eq!(ask(&vec![b'a'; 8193])[0]["error"], "frame_limit");
+    }
+    #[test]
+    fn valid_pages() {
+        let mut data = String::new();
+        for mode in ["names", "preview", "auto"] {
+            for sort in [
+                "name", "path", "mtime", "size", "ext", "-name", "-path", "-mtime", "-size", "-ext",
+            ] {
+                let req = json!({"id":1,"version":1,"method":"browse","mode":mode,"sort":sort,"query":"șță 你好","ext":"pdf,txt","since":0});
+                data += &format!("{req}\n");
+                data += "{\"id\":2,\"version\":1,\"method\":\"page\",\"offset\":32}\n";
+            }
+        }
+        let replies = ask(data.as_bytes());
+        assert_eq!(replies.len(), 60);
+        assert!(replies.iter().all(|v| v.get("result").is_some()));
+    }
+    #[test]
+    fn stale_page() {
+        let replies=ask(b"{\"id\":1,\"version\":1,\"method\":\"page\",\"offset\":-1}\n{\"id\":2,\"version\":1,\"method\":\"page\",\"offset\":0}\n");
+        assert!(replies.iter().all(|v| v.get("error").is_some()));
+    }
 }

@@ -64,7 +64,7 @@ foreach($toggle in $appsButton,$names,$inside){
  $toggle.Cursor=[Windows.Forms.Cursors]::Hand
 }
 $names.Checked=$inside.Checked=$true
-$list=Add-HavisControl ([Windows.Forms.ListView]::new()) 20 134 862 328 'Top,Bottom,Left,Right'
+$list=Add-HavisControl ([FindResults]::new()) 20 134 862 328 'Top,Bottom,Left,Right'
 $list.View='Details'
 $list.FullRowSelect=$true
 $list.HideSelection=$false
@@ -136,9 +136,9 @@ if($Hud){
  $title.Font=[Drawing.Font]::new('Segoe MDL2 Assets',17)
  $title.ForeColor=$signal
  $box.BorderStyle='None'
- $box.BackColor=$overlay
+ $box.BackColor=$surface
  $box.Font=[Drawing.Font]::new('Segoe UI Variable Text',17)
- $box.SetBounds(62,16,($width-130),36)
+ $box.SetBounds(76,([Math]::Max(10,[int]((68-$box.PreferredHeight)/2))),($width-240),36)
  $exitHud=Add-HavisControl ([Windows.Forms.Button]::new()) ($width-60) 16 48 34 'Top,Left'
  $exitHud.Text='Esc'
  $exitHud.FlatStyle='Flat'
@@ -210,12 +210,17 @@ function Set-FindColumns{
   foreach($i in 0..4){if($ui.columns[$i]){$sum+=[int]$ui.colWidths[$i]}}
   foreach($i in 0..4){
    $list.Columns[$i].Width=if(!$ui.columns[$i]){0}else{[Math]::Max(50,[int][Math]::Floor($free*$ui.colWidths[$i]/[Math]::Max(1,$sum)))}
-   foreach($strip in $columnMenu,$columnsGroup.DropDown){if($strip -and $strip.Items.Count -eq 5){$strip.Items[$i].Checked=$ui.columns[$i]}}
+   foreach($strip in $columnMenu,$columnsGroup.DropDown){if($strip -and $strip.Items.Count -ge 5){$strip.Items[$i].Checked=$ui.columns[$i]}}
   }
  }finally{$state.adjustColumns=$false}
 }
+function Add-FindHeaderMenu{
+ Add-FindColumns $columnMenu
+ $resetWidths=$columnMenu.Items.Add(@('Resetează lățimile','Reset widths','Réinitialiser les largeurs','Breiten zurücksetzen','Restablecer anchos')[$locale.SelectedIndex])
+ $resetWidths.add_Click({$ui.colWidths=@(195,230,76,90,145);Set-FindColumns;Save-FindUI})
+}
 $columnMenu=[Windows.Forms.ContextMenuStrip]::new()
-Add-FindColumns $columnMenu
+Add-FindHeaderMenu
 New-FindMenus
 $list.add_ColumnWidthChanged({param($source,$e)
  if(!$state.adjustColumns -and $ui.columns[$e.ColumnIndex] -and $list.Columns[$e.ColumnIndex].Width -ge 35){
@@ -230,7 +235,7 @@ if($Hud){
  $form.add_Resize({
   if($form.WindowState -ne 'Normal' -or $state.layout){return}
   $script:width=$form.ClientSize.Width
-  $box.Width=$width-194;$exitHud.Left=$width-54;$settingsButton.Left=$width-96;$expand.Left=$width-134
+  $box.Width=$width-240;$exitHud.Left=$width-54;$settingsButton.Left=$width-96;$expand.Left=$width-134
   $list.Width=$width-16
   $list.Height=[Math]::Max(0,$form.ClientSize.Height-$list.Top-32)
   $status.SetBounds(18,($list.Bottom+4),($width-32),24)
@@ -247,16 +252,22 @@ $state.apps=@()
 $state.sort='name'
 $state.pages=[Collections.Generic.Queue[int]]::new()
 $state.waiting=@{}
-$list.add_RetrieveVirtualItem({
- param($sender,$event)
+function Get-FindVirtualItem($sender,$event){
  $i=$event.ItemIndex
- if($i -lt $state.apps.Count){$event.Item=$state.apps[$i];return}
  $idx=$i-$state.apps.Count
- if($state.rows.ContainsKey($idx)){$event.Item=$state.rows[$idx];return}
- $event.Item=[Windows.Forms.ListViewItem]::new('…')
- $page=$idx-($idx%32)
- if(!$state.waiting.ContainsKey($page)){$state.waiting[$page]=$true;$state.pages.Enqueue($page)}
-})
+ if($idx -lt 0){$item=$state.apps[$i]}
+ elseif($state.rows.ContainsKey($idx)){$item=$state.rows[$idx]}
+ else{
+  $item=[Windows.Forms.ListViewItem]::new('.')
+  $page=$idx-($idx%32)
+  if(!$state.waiting.ContainsKey($page)){$state.waiting[$page]=$true;$state.pages.Enqueue($page)}
+ }
+ # Virtual ListView requests every subitem, including zero-width columns.
+ if(!$item){$item=[Windows.Forms.ListViewItem]::new('-')}
+ while($item.SubItems.Count -lt $sender.Columns.Count){[void]$item.SubItems.Add('')}
+ $event.Item=$item
+}
+$list.add_RetrieveVirtualItem({param($sender,$event) Get-FindVirtualItem $sender $event})
 $list.VirtualMode=$true
 $list.add_ColumnClick({
  param($sender,$e)
@@ -270,21 +281,44 @@ $openLocation=$actions.Items.Add(@('Arată în folder','Show in folder','Affiche
 $openLocation.add_Click({Open-FindParent})
 $copyLocation=$actions.Items.Add(@('Copiază calea','Copy full path','Copier le chemin','Pfad kopieren','Copiar ruta')[$locale.SelectedIndex]+"    Ctrl+Shift+C")
 $copyLocation.add_Click({Copy-FindPath})
+$copyName=$actions.Items.Add('Name')
+$copyFolder=$actions.Items.Add('Folder')
+$copyDetails=$actions.Items.Add('Details')
+function Copy-FindField($field){
+ if(!$list.SelectedIndices.Count){return}
+ $row=$list.Items[$list.SelectedIndices[0]]
+ if(!$row.Name){return}
+ if($field -eq 'name'){$text=$row.Text}
+ elseif(!$row.ToolTipText){return}
+ elseif($field -eq 'folder'){$text=[IO.Path]::GetDirectoryName($row.ToolTipText)}
+ elseif($field -eq 'details'){$text=($row.SubItems|ForEach-Object {$_.Text}) -join [char]9}
+ else{$text=$row.ToolTipText}
+ if($text){try{[Windows.Forms.Clipboard]::SetText($text)}catch{$status.Text=$_.Exception.Message}}
+}
+$copyName.add_Click({Copy-FindField name})
+$copyFolder.add_Click({Copy-FindField folder})
+$copyDetails.add_Click({Copy-FindField details})
 $list.ContextMenuStrip=$actions
 $actions.add_Opening({param($sender,$e)
  $pt=$list.PointToClient([Windows.Forms.Cursor]::Position)
  if($pt.Y -ge 0 -and $pt.Y -lt ($list.Font.Height+12)){
   $e.Cancel=$true
   $columnMenu.Show($list,$pt)
+  return
  }
+ if(!$list.SelectedIndices.Count){$e.Cancel=$true;return}
+ $selected=$list.Items[$list.SelectedIndices[0]]
+ if(!$selected.Name){$e.Cancel=$true;return}
+ $idx=$locale.SelectedIndex
+ $copyName.Text=@('Copiază numele','Copy name','Copier le nom','Name kopieren','Copiar nombre')[$idx]
+ $copyFolder.Text=@('Copiază calea folderului','Copy folder path','Copier le chemin du dossier','Ordnerpfad kopieren','Copiar ruta de carpeta')[$idx]
+ $copyDetails.Text=@('Copiază detaliile rândului','Copy row details','Copier la ligne','Zeile kopieren','Copiar fila')[$idx]
+ $file=[bool]$selected.ToolTipText
+ $copyFolder.Available=$copyLocation.Available=$copyDetails.Available=$file
+ $openLocation.Text=if($file){@('Arată în folder','Show in folder','Afficher dans le dossier','Im Ordner anzeigen','Mostrar en carpeta')[$idx]}else{@('Deschide aplicația','Open app','Ouvrir l''application','App öffnen','Abrir aplicación')[$idx]}
 })
 Set-FindColors
-function Copy-FindPath{
- if($list.SelectedIndices.Count){
-  $item=$list.Items[$list.SelectedIndices[0]]
-  if($item.ToolTipText -and $item.Name -ne 'program'){[Windows.Forms.Clipboard]::SetText($item.ToolTipText)}
- }
-}
+function Copy-FindPath{Copy-FindField path}
 function New-FindResult($hit){
  if(!$hit){return [Windows.Forms.ListViewItem]::new('—')}
  $full=([string]$hit.path).Replace('/','\')
@@ -311,8 +345,8 @@ function Resize-HavisHud{
  $desired=if($ui.height -ge 60){[int]$ui.height}else{27*$count+34}
  $list.Height=if($count){[Math]::Min($desired,[Math]::Max(80,$area.Bottom-$form.Top-$offset-40))}else{0}
  $status.SetBounds(18,($offset+4+$list.Height),($width-32),24)
- $status.Visible=$box.Text.Length -gt 0 -or $state.expanded
- $form.ClientSize=[Drawing.Size]::new($width,$(if($box.Text.Length -or $state.expanded){$offset+32+$list.Height}else{$offset}))
+ $status.Visible=$box.Text.Length -gt 0 -or $state.expanded -or $state.busy
+ $form.ClientSize=[Drawing.Size]::new($width,$(if($box.Text.Length -or $state.expanded -or $state.busy){$offset+32+$list.Height}else{$offset}))
  $state.layout=$false
 }
 $expand.add_Click({
@@ -340,7 +374,7 @@ $psi.StandardInputEncoding=[Text.UTF8Encoding]::new($false)
 $psi.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
 $psi.Environment['HAVIS_DATA']=$store
 if($SelfTest){[void]$psi.Environment.Remove('HAVIS_MODEL')}
-$proc=[Diagnostics.Process]::Start($psi)
+$proc=if(!$VolumeJobs.Count -or $FindRoot -eq '*'){[Diagnostics.Process]::Start($psi)}
 function Request-HavisSearch{
  $state.revision++
  $state.delay.Restart()
@@ -358,10 +392,131 @@ function Reset-FindReader{
  $state.restartAt=[Environment]::TickCount64+1000
  $status.Text=$state.words[10]
 }
+function Convert-FindExtensions([string]$raw){
+ if([string]::IsNullOrWhiteSpace($raw)){return ''}
+ if($raw.Length -gt 1024){return $null}
+ $parts=[Collections.Generic.List[string]]::new()
+ foreach($part in $raw.Split(',')){
+  $value=$part.Trim()
+  if($value -notmatch '^\.[\p{L}\d_-]+$|^[\p{L}\d_-]+$'){return $null}
+  $parts.Add($value.TrimStart('.'))
+ }
+ $result=$parts -join ','
+ if([Text.Encoding]::UTF8.GetByteCount($result) -gt 256){return $null}
+ return $result
+}
+function Format-FindRatio([long]$count,[long]$total){
+ if($total -le 0){return '—'}
+ return ('{0}/{1} ({2:N1}%)' -f $count,$total,(100.0*$count/$total))
+}
+function Get-FindProgress($job){
+ $s=$job.stats
+ $phase=if($job.error){'Eroare'}elseif($job.offline){'Offline'}elseif($job.paused){'Pauză'}elseif(!$job.done){'Indexare'}elseif($job.watch){'Monitorizare'}else{'Finalizat'}
+ $ocr=if(!$env:FIND_OCR -or $env:FIND_OCR -eq 'off'){'oprit'}else{"$env:FIND_OCR · $(Format-FindRatio $s.nonempty $s.attempts)"}
+ $short="$($job.disk) $phase · $([long]$s.visited) · OCR $ocr"
+ $detail=@(
+  $short
+  if($job.ocrWarning){$job.ocrWarning}
+  if($s.elapsed_ms -gt 0 -and $s.visited -gt 0){
+   "Viteză medie · $([math]::Round(1000.0*$s.visited/$s.elapsed_ms,1)) fișiere/s"
+  }
+  if($job.coverage){"Indexate fără erori de extracție la ultima scanare completă · $($job.coverage)"}
+  if($s){
+   "Verificate $($s.visited) · reutilizate $($s.reused) · omise $($s.skipped)"
+   "Fișiere cu text / extracții încercate $(Format-FindRatio $s.text_files $s.extracted)"
+   "OCR cu text / imagini și pagini încercate · $ocr"
+   "Erori totale $($s.failed) · durată $([math]::Round($s.elapsed_ms/1000,1)) s"
+  }
+  if($job.last){"Ultima actualizare $($job.last)"}
+  if($job.lastFull){"Ultima scanare completă $($job.lastFull)"}
+  if(!$job.done -and !$job.error -and !$job.offline -and !$job.paused){
+   if($s.full -and $job.previous -gt $s.visited -and $s.visited -ge 100 -and $s.elapsed_ms -ge 5000){
+    $seconds=[math]::Ceiling(($job.previous-$s.visited)*($s.elapsed_ms/1000.0)/$s.visited)
+    "Estimare după ultima scanare · $(Format-FindRatio $s.visited $job.previous) · ~ $seconds s rămase"
+   }else{'Total și timp rămas încă necunoscute'}
+  }
+ )
+ @{short=$short;detail=($detail -join [Environment]::NewLine)}
+}
+function Save-FindSummary{
+  $volumes=@{}
+  if($prior -is [Collections.IDictionary]){foreach($key in $prior.Keys){$volumes[$key]=$prior[$key]}}
+  foreach($entry in $VolumeJobs){
+   $key=if($entry.disk){$entry.disk}else{'folder'}
+   $volumes[$key]=@{previous=$entry.previous;lastFull=$entry.lastFull;coverage=$entry.coverage}
+  }
+  try{Save-FindJson $indexSummary @{text=$state.details;volumes=$volumes};$state.saveSummary=$false}catch{$state.details+=' · Statistici nesalvate'}
+}
+function Read-FindIndexJobs{
+ $dirty=$false
+ foreach($job in $VolumeJobs){
+  if(!$job.next -or !$job.next.IsCompleted){continue}
+  try{
+   $line=$job.next.GetAwaiter().GetResult()
+   if(!$line){
+    $job.next=$null
+    if(!$job.done -or $job.watch -or ($job.process.HasExited -and $job.process.ExitCode -ne 0)){$job.error=$true;$job.done=$true}
+    continue
+   }
+   $job.next=$job.process.StandardOutput.ReadLineAsync()
+   try{
+    $msg=ConvertFrom-Json $line -ErrorAction Stop
+    if($msg.state -eq 'resumed'){$job.paused=$false;$dirty=$true;continue}
+    if($msg.state -notin 'progress','offline' -and $null -eq $msg.full -and !$msg.paused){throw 'Invalid status'}
+   }catch{$job.error=$true;$dirty=$true;continue}
+   $job.error=$false
+   $wasOffline=$job.offline -or $job.paused
+   $job.offline=$msg.state -eq 'offline'
+   if($job.offline){$job.done=$false;continue}
+   $job.paused=[bool]$msg.paused
+   if($job.paused){$dirty=$true;continue}
+   if($wasOffline){$state.retryAt=[Environment]::TickCount64+1000}
+   $job.stats=$msg
+   $job.done=$msg.state -ne 'progress'
+   if($job.done){
+    $job.last=[DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')
+    if($msg.full){
+     $job.previous=[long]$msg.visited
+     $total=if($null -ne $msg.indexed){[long]$msg.indexed}else{[long]$msg.changed+[long]$msg.reused}
+     $job.coverage=Format-FindRatio ([math]::Max([long]0,($total-[long]$msg.outstanding))) $total
+     $job.lastFull="$($job.last) · catalog $total · omise $($msg.skipped) · $([math]::Round($msg.elapsed_ms/1000,1)) s · text $(Format-FindRatio $msg.text_files $msg.extracted) · OCR $(Format-FindRatio $msg.nonempty $msg.attempts)"}
+    $dirty=$true
+    if(!$job.ready){$job.ready=$true;$state.restarts=0;if($box.Text.Length){$state.retryAt=1}}
+   }
+  }catch{$job.next=$null;$job.error=$true;$job.done=$true}
+ }
+ if($dirty){$state.saveSummary=$true}
+ if(!$dirty -and [Environment]::TickCount64 -lt $state.nextProgress){return}
+ $state.nextProgress=[Environment]::TickCount64+1000
+ $items=@(foreach($job in $VolumeJobs){Get-FindProgress $job})
+ $state.progress=$items.short -join '  '
+ $state.details=$items.detail -join ([Environment]::NewLine*2)
+ if($state.settingsHistory -and !$state.settingsHistory.IsDisposed -and !$state.settingsHistory.Focused -and $state.settingsHistory.Text -ne $state.details){
+  $state.settingsHistory.Text=$state.details
+ }
+ if($state.indexView -and !$state.indexView.IsDisposed -and !$state.indexView.SelectionLength){
+  $display="$store$([Environment]::NewLine)$($state.details)"
+  if($state.indexView.Text -ne $display){$state.indexView.Text=$display}
+ }
+ if($tray){$tray.Text=$state.progress.Substring(0,[Math]::Min(63,$state.progress.Length))}
+ if($script:indexItem){$script:indexItem.ToolTipText=$state.details}
+ if($state.saveSummary -and $indexSummary -and !$SelfTest -and !$CheckList -and [Environment]::TickCount64 -ge $state.nextSave){
+  $state.nextSave=[Environment]::TickCount64+10000
+  Save-FindSummary
+ }
+ $busy=@($VolumeJobs|Where-Object {!$_.done -or $_.error}).Count -gt 0
+ if($busy -ne $state.busy){$state.busy=$busy;Resize-HavisHud}
+ if(!$box.Text.Length -and !$state.expanded){$status.Text=$state.progress}
+}
 function Update-HavisResults{
+ if($VolumeJobs.Count){
+  Read-FindIndexJobs
+  $progress=$state.progress
+  if($FindRoot -ne '*' -and !$VolumeJobs[0].ready){return}
+ }
  if($state.rebuildMenu){
   $state.rebuildMenu=$false
-  $menu.Dispose();$columnMenu.Items.Clear();Add-FindColumns $columnMenu;New-FindMenus;Set-FindColors
+  $menu.Dispose();$columnMenu.Items.Clear();Add-FindHeaderMenu;New-FindMenus;Set-FindColors
  }
  if(!$proc -or $proc.HasExited){
   if([Environment]::TickCount64 -lt $state.restartAt){return}
@@ -373,27 +528,7 @@ function Update-HavisResults{
   Request-HavisSearch
   return
  }
- foreach($job in $VolumeJobs){
-  if(!$job.done -and $job.first.IsCompleted){
-   $job.done=$true
-   try{
-    $line=$job.first.GetAwaiter().GetResult()
-    if(!$line){$job.error=$true}else{$job.stats=ConvertFrom-Json $line}
-    $job.next=$job.process.StandardOutput.ReadLineAsync()
-   }catch{$job.error=$true}
-   if($box.Text.Length){Request-HavisSearch}
-  }
-  if($job.next -and $job.next.IsCompleted){
-   $message=$job.next.GetAwaiter().GetResult()
-   if($message){$job.next=$job.process.StandardOutput.ReadLineAsync()}else{$job.next=$null}
-  }
-  if($job.done -and !$job.error -and $job.process.HasExited -and $job.process.ExitCode -ne 0){$job.error=$true}
- }
- if($VolumeJobs.Count){
-  $progress=($VolumeJobs|ForEach-Object {if($_.error){"$($_.disk) !"}elseif(!$_.done){"$($_.disk) …"}else{"$($_.disk) ✓"}}) -join '  '
-  if($tray -and $state.progress -ne $progress){$tray.Text="Find · $($ui.key) · $progress".Substring(0,[Math]::Min(63,"Find · $($ui.key) · $progress".Length));$state.progress=$progress}
- }
- if($state.retryAt -and $state.retryAt -lt [Environment]::TickCount64 -and !$state.task){
+ if($form.Visible -and $state.retryAt -and $state.retryAt -lt [Environment]::TickCount64 -and !$state.task){
   $state.retryAt=$null
   if($box.Text.Length -and !$list.ContainsFocus -and (!$list.TopItem -or $list.TopItem.Index -eq 0)){$state.pending=$true}
  }
@@ -408,7 +543,7 @@ function Update-HavisResults{
  $state.restarts=0
  $state.task=$null
  if($state.sent -eq $state.revision -and $response.id -eq $state.seq){
- if($VolumeJobs.Count -and ($VolumeJobs | Where-Object {!$_.done})){
+ if($VolumeJobs.Count -and ($VolumeJobs | Where-Object {!$_.done -and !$_.offline -and !$_.paused -and !$_.error})){
   $state.retryAt=[Environment]::TickCount64+2000
  }
  if($response.error){$state.waiting.Clear();$status.Text=$state.words[10];return}
@@ -477,8 +612,8 @@ function Update-HavisResults{
   }
   $request=@{version=1;id=$state.seq;method='browse';mode=$(if($names.Checked -and $inside.Checked){"auto"}elseif($names.Checked){"names"}else{"preview"});query=$box.Text;sort=$state.sort}
   if($state.expanded){
-   $ext=$extension.Text.Replace(' ','').Replace('.','')
-   if($ext -and $ext -notmatch '^[\p{L}\d,_-]+$'){$status.Text='pdf, docx, txt';return}
+   $ext=Convert-FindExtensions $extension.Text
+   if($null -eq $ext){$status.Text='pdf, docx, txt';return}
    $request.ext=$ext
    if($age.SelectedIndex -gt 0){$request.since=[DateTimeOffset]::UtcNow.AddDays(-@(0,1,7,30,365)[$age.SelectedIndex]).ToUnixTimeSeconds()}
   }
@@ -491,7 +626,7 @@ function Update-HavisResults{
 }
 $timer=[Windows.Forms.Timer]::new()
 $timer.Interval=40
-$timer.add_Tick({try{if($findShutdown -and $findShutdown.WaitOne(0)){$state.quit=$true;$form.Close();return};if($Resident -and $script:keyHook -and $script:keyHook.Take()){Switch-Find};Update-HavisResults}catch{try{Reset-FindReader}catch{$status.Text=$state.words[10]}}})
+$timer.add_Tick({try{if($findShutdown -and $findShutdown.WaitOne(0)){$state.quit=$true;$form.Close();return};if($Resident -and $script:keyHook -and $script:keyHook.Take() -and !$state.editing){Switch-Find};Update-HavisResults}catch{try{Reset-FindReader}catch{$status.Text=$state.words[10]}}})
 $box.add_TextChanged({$state.restarts=0;Request-HavisSearch})
 foreach($toggle in $appsButton,$names,$inside){
  $toggle.add_CheckedChanged({
@@ -627,7 +762,8 @@ try{
  [Windows.Forms.Application]::Run($form)
  }
 }finally{
- if($state.configure){$env:FIND_CONFIGURE="1"}
+
+ if($state.saveSummary -and $indexSummary -and !$SelfTest -and !$CheckList){Save-FindSummary}
  if($tray){$tray.Visible=$false;$tray.Dispose();$trayMenu.Dispose()}
  $timer.Dispose()
  if($script:keyHook){$script:keyHook.Dispose()}

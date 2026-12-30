@@ -1,5 +1,9 @@
 if(!('FindWindow' -as [type])){
- Add-Type -Path (Join-Path $PSScriptRoot FindWindow.cs) -ReferencedAssemblies System.Windows.Forms,System.Windows.Forms.Primitives,System.ComponentModel.Primitives,System.Drawing.Common,System.Drawing.Primitives,System.ComponentModel,System.ComponentModel.TypeConverter,System.Collections,System.Threading
+ $findRefs='System.Windows.Forms,System.Windows.Forms.Primitives,System.ComponentModel.Primitives,System.Drawing.Common,System.Drawing.Primitives,System.ComponentModel,System.ComponentModel.TypeConverter,System.Collections,System.Threading'.Split(',')
+ foreach($lib in 'System.Private.Windows.GdiPlus','System.Private.Windows.Core'){
+  if(Test-Path (Join-Path $PSHOME "$lib.dll")){$findRefs+=$lib}
+ }
+ Add-Type -Path (Join-Path $PSScriptRoot FindWindow.cs) -ReferencedAssemblies $findRefs
 }
 function Set-FindMenuStyle($strip){
  if(!$strip){return}

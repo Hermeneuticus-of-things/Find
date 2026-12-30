@@ -17,15 +17,22 @@ type R<T> = Result<T, Box<dyn std::error::Error>>;
 pub fn watch(dir: &Path, source: &Path, ocr: bool) -> R<()> {
     let root = validate_source(source)?;
     let pin = same_file::Handle::from_path(&root)?;
+    let scopes = crate::catalog::scopes(&root)?;
+    let selected = scopes
+        .iter()
+        .filter(|path| **path != root)
+        .map(|path| Ok((path.as_path(), same_file::Handle::from_path(path)?)))
+        .collect::<R<Vec<_>>>()?;
     let bound = || {
         validate_source(&root)
             .and_then(|p| Ok(same_file::Handle::from_path(p)?))
             .is_ok_and(|h| h == pin)
+            && scopes_attached(&selected)
     };
     let (tx, rx) = sync_channel::<notify::Result<Event>>(512);
     let missed = Arc::new(AtomicBool::new(false));
     let flag = missed.clone();
-    let scopes = crate::catalog::scopes(&root)?;
+
     let mut watcher = notify::RecommendedWatcher::new(
         move |event: notify::Result<Event>| {
             if let Ok(e) = &event {
@@ -53,11 +60,13 @@ pub fn watch(dir: &Path, source: &Path, ocr: bool) -> R<()> {
         watcher.watch(folder, RecursiveMode::Recursive)?;
     }
     let mut last = Instant::now();
+    let pause = std::env::var_os("FIND_PAUSE_FILE").map(std::path::PathBuf::from);
     let mut pending = true;
     loop {
         if dir.join("STOP").try_exists()? {
             return Ok(());
         }
+        crate::catalog::wait_for_resume(dir, pause.as_deref())?;
         if !bound() {
             for folder in &scopes {
                 let _ = watcher.unwatch(folder);
@@ -141,6 +150,15 @@ pub fn watch(dir: &Path, source: &Path, ocr: bool) -> R<()> {
     }
 }
 
+// Never widen a missing selection to the volume or accept a replacement at its path.
+fn scopes_attached(selected: &[(&Path, same_file::Handle)]) -> bool {
+    selected.iter().all(|(path, original)| {
+        validate_source(path)
+            .and_then(|p| Ok(same_file::Handle::from_path(p)?))
+            .is_ok_and(|h| &h == original)
+    })
+}
+
 fn reconcile(missed: &AtomicBool, count: usize) -> bool {
     missed.swap(false, Ordering::AcqRel) || count > 256
 }
@@ -164,6 +182,17 @@ mod tests {
         let store = base.join("store");
         let docs = base.join("docs");
         fs::create_dir_all(&docs).unwrap();
+        let other = base.join("moved");
+        let selected = [(docs.as_path(), same_file::Handle::from_path(&docs).unwrap())];
+        assert!(scopes_attached(&selected));
+        fs::rename(&docs, &other).unwrap();
+        assert!(!scopes_attached(&selected));
+        fs::create_dir(&docs).unwrap();
+        assert!(!scopes_attached(&selected));
+        fs::remove_dir(&docs).unwrap();
+        fs::rename(&other, &docs).unwrap();
+        assert!(scopes_attached(&selected));
+        drop(selected);
         fs::write(docs.join("old.txt"), "old").unwrap();
         sync_batch(&store, &docs, false, None).unwrap();
         fs::write(docs.join("lost.txt"), "missed").unwrap();

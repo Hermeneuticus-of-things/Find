@@ -30,7 +30,12 @@ function Set-FindColors{
  $form.BackColor=if($Hud){$overlay}else{$ground}
  $form.ForeColor=$ink
  foreach($c in $box,$list,$locale,$preview,$extension,$sortBy,$age){if($c){$c.BackColor=$surface;$c.ForeColor=$ink}}
- if($Hud){$title.ForeColor=$signal;$box.BackColor=$overlay}
+ if($state.indexView -and !$state.indexView.IsDisposed){
+  $state.indexView.BackColor=$state.indexPanel.BackColor=$surface
+  $state.indexView.ForeColor=$ink
+ }
+ if($Hud){$title.ForeColor=$signal;[void]$form.SearchFrame($box,$surface,$signal)}
+ if($list -is [FindResults]){$list.RefreshHeader()}
  Set-FindScopes
  $form.Opacity=[double]$ui.opacity/100
 }
@@ -116,24 +121,43 @@ function Set-FindWidth{
  $script:width=[Math]::Min([int]$ui.width,$area.Width-32)
  $form.Left=$area.Left+($area.Width-$width)/2
  $form.Width=$width
- $box.Width=$width-194
+ $box.Width=$width-240
  $exitHud.Left=$width-54
  $settingsButton.Left=$width-96
  $expand.Left=$width-134
  $list.Width=$width-16
  $form.TopMost=$ui.top
 }
+function Get-FindPublisherPins {
+ # SHA-256 fingerprints of independently verified Authenticode signing certificates.
+ # Empty until a publisher certificate has been enrolled in a reviewed build.
+ return @()
+}
+function Test-FindPublisher([string]$path){
+ $pins=@(Get-FindPublisherPins)
+ if(!$pins.Count){return $false}
+ try{
+  $signature=Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $path -ErrorAction Stop
+  if($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or !$signature.SignerCertificate){return $false}
+  $fingerprint=$signature.SignerCertificate.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256)
+  return $fingerprint -in $pins
+ }catch{return $false}
+}
+function Show-FindUpdatePause{
+ [void][Windows.Forms.MessageBox]::Show($form,'Instalarea actualizărilor este suspendată până la verificarea editorului. / Updates paused pending publisher verification.','Find')
+}
 function Test-FindPackage([string]$path,[string]$digest,[version]$current){
  if($digest -notmatch '^[a-fA-F0-9]{64}$' -or $path -notmatch '^[A-Za-z]:\\' -or
   [IO.DriveInfo]::new($path.Substring(0,3)).DriveType -ne 'Fixed' -or
   [IO.Path]::GetFileName($path) -ne 'Find-Setup.exe'){return $false}
  if((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $digest){return $false}
+ if(!(Test-FindPublisher $path)){return $false}
  $info=[Diagnostics.FileVersionInfo]::GetVersionInfo($path)
  return $info.ProductName -eq 'Find Setup' -and [version]$info.FileVersion -gt $current
 }
 function Get-FindRelease($releases){
  $r=$releases|Where-Object {!$_.draft -and $_.tag_name -cmatch '^v\d+\.\d+\.\d+$'}|Sort-Object {[version]$_.tag_name.Substring(1)} -Descending|Select-Object -First 1
- if(!$r){throw 'No Find release'}
+ if(!$r){return $null}
  $a=@($r.assets|Where-Object name -ceq 'Find-Setup.exe')
  $url="https://github.com/Hermeneuticus-of-things/Find/releases/download/$($r.tag_name)/Find-Setup.exe"
  if($a.Count -ne 1 -or $a[0].browser_download_url -cne $url -or $a[0].digest -notmatch '^sha256:[a-f0-9]{64}$'){throw 'Invalid GitHub release'}
@@ -155,6 +179,7 @@ function Start-FindOnline{
   try{
    if(!$script:findInfo){
     $script:findInfo=Get-FindRelease ($script:findRequest.GetAwaiter().GetResult()|ConvertFrom-Json -ErrorAction Stop)
+    if(!$script:findInfo -or !(Get-FindPublisherPins)){Show-FindUpdatePause;return}
     if($script:findInfo.version -le $script:installedVersion){
      [void][Windows.Forms.MessageBox]::Show($form,@('Find este la zi.','Find is up to date.','Find est à jour.','Find ist aktuell.','Find está actualizado.')[$locale.SelectedIndex],'Find')
      return
@@ -188,6 +213,7 @@ function Start-FindOnline{
  $script:findPoll.Start()
 }
 function Start-FindUpdate{
+ if(!(Get-FindPublisherPins)){Show-FindUpdatePause;return}
  $pick=[Windows.Forms.OpenFileDialog]::new()
  $pick.Filter='Find|Find-Setup.exe'
  $pick.Title='Actualizare Find · Selectează un pachet local'
@@ -209,6 +235,21 @@ function Start-FindUpdate{
  }catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Find')}
  finally{$pick.Dispose()}
 }
+function Update-FindPause{
+ $caption=if([IO.File]::Exists($pauseFile)){
+  @('Reia indexarea','Resume indexing','Reprendre l''indexation','Indexierung fortsetzen','Reanudar indexación')[$locale.SelectedIndex]
+ }else{
+  @('Pauză indexare','Pause indexing','Suspendre l''indexation','Indexierung pausieren','Pausar indexación')[$locale.SelectedIndex]
+ }
+ foreach($item in $state.menuPause,$state.trayPause){if($item -and !$item.IsDisposed){$item.Text=$caption}}
+}
+function Switch-FindPause{
+ try{
+  if([IO.File]::Exists($pauseFile)){[IO.File]::Delete($pauseFile)}
+  else{[IO.File]::Open($pauseFile,[IO.FileMode]::CreateNew).Dispose()}
+  Update-FindPause
+ }catch{[void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Find')}
+}
 function New-FindMenus{
  $script:menu=[Windows.Forms.ContextMenuStrip]::new()
  $labels=@('Temă|Scurtătură|Manager de fișiere|Lățime|Opacitate|Rezultate|Întârziere (ms)|Programe|Limbă|Mereu deasupra|Închide Find','Theme|Shortcut|File manager|Width|Opacity|Results|Delay (ms)|Programs|Language|Always on top|Quit Find','Thème|Raccourci|Gestionnaire|Largeur|Opacité|Résultats|Délai (ms)|Applications|Langue|Toujours devant|Quitter Find','Design|Tastenkürzel|Dateimanager|Breite|Deckkraft|Treffer|Verzögerung (ms)|Programme|Sprache|Im Vordergrund|Find beenden','Tema|Atajo|Gestor de archivos|Ancho|Opacidad|Resultados|Espera (ms)|Programas|Idioma|Siempre visible|Cerrar Find')[$locale.SelectedIndex].Split('|')
@@ -227,8 +268,8 @@ function New-FindMenus{
  Add-FindMenu $labels[8] language @('ro','en','fr','de','es')
  if($Hud){Add-FindMenu $labels[9] top @($true,$false)}
  if($FindRoot){
- $indexMenu=$menu.Items.Add(@('Folder și indexare…','Folder and indexing…','Dossier et indexation…','Ordner und Index…','Carpeta e índice…')[$locale.SelectedIndex])
- $indexMenu.add_Click({$state.configure=$true;$form.Close()})
+ $indexMenu=$menu.Items.Add(@('Surse, OCR și index…','Sources, OCR and index…','Dossier et indexation…','Ordner und Index…','Carpeta e índice…')[$locale.SelectedIndex])
+ $indexMenu.add_Click({Open-FindConfiguration})
  }
  if($env:FIND_INSTALLED -eq '1'){
  $script:installedVersion=[version][Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PSScriptRoot Find.exe)).FileVersion
@@ -246,12 +287,50 @@ function New-FindMenus{
  $sender.Checked=!$sender.Checked
  })
  }
+ if($VolumeJobs.Count){
+  if($pauseFile){
+   $state.menuPause=$menu.Items.Add('Pause')
+   $state.menuPause.add_Click({Switch-FindPause})
+   Update-FindPause
+  }
+  $script:indexItem=$menu.Items.Add(@('Starea indexării și OCR','Index and OCR status','Index et OCR','Index und OCR','Índice y OCR')[$locale.SelectedIndex])
+  $script:indexItem.add_Click({Show-FindIndexStatus})
+ }
  $quit=$menu.Items.Add($labels[10]);$quit.add_Click({$state.quit=$true;$form.Close()})
  $script:columnsGroup=$menu.Items.Add(@('Coloane','Columns','Colonnes','Spalten','Columnas')[$locale.SelectedIndex])
  Add-FindColumns $columnsGroup.DropDown
  if(!$state.menuBound){$settingsButton.add_Click({$menu.Show($settingsButton,0,$settingsButton.Height)});$state.menuBound=$true}
  Set-FindMenuStyle $menu
  $form.ContextMenuStrip=$menu
+}
+function Open-FindConfiguration{
+ if($state.editing -or !$pendingConfig){return}
+ $state.editing=$true
+ try{
+  if(!$form.Visible){Show-FindBar}
+  Show-FindConfiguration $form $pendingConfig
+  if($pendingConfig.next){$state.configure=$true;$form.Close()}
+ }catch{[void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Find')}
+ finally{$state.editing=$false}
+}
+function Show-FindIndexStatus{
+ if($state.indexPanel -and !$state.indexPanel.IsDisposed){$state.indexPanel.WindowState='Normal';$state.indexPanel.Activate();return}
+ $panel=[Windows.Forms.Form]::new()
+ $panel.Text="Find · $($script:indexItem.Text)"
+ $panel.Icon=$form.Icon
+ $panel.StartPosition='CenterScreen'
+ $panel.MinimumSize=[Drawing.Size]::new(380,220)
+ $panel.ClientSize=[Drawing.Size]::new(660,400)
+ $panel.BackColor=$surface
+ $panel.Padding=[Windows.Forms.Padding]::new(16)
+ $view=[Windows.Forms.TextBox]::new()
+ $view.Multiline=$true;$view.ReadOnly=$true;$view.ScrollBars='Vertical'
+ $view.Dock='Fill';$view.BorderStyle='None';$view.Font=$form.Font
+ $view.BackColor=$surface;$view.ForeColor=$ink
+ $view.Text="$store$([Environment]::NewLine)$($state.details)"
+ $panel.Controls.Add($view)
+ $state.indexView=$view;$state.indexPanel=$panel
+ $panel.Show($form)
 }
 function Show-FindBar{
  $form.WindowState='Normal'
@@ -268,8 +347,17 @@ function Register-FindTray{
  $prefs=$trayMenu.Items.Add(@('Setări','Settings','Paramètres','Einstellungen','Ajustes')[$locale.SelectedIndex])
  $prefs.add_Click({Show-FindBar;$menu.Show($settingsButton,0,$settingsButton.Height)})
  if($FindRoot){
- $folders=$trayMenu.Items.Add(@('Folder și indexare…','Folder and indexing…','Dossier et indexation…','Ordner und Index…','Carpeta e índice…')[$locale.SelectedIndex])
- $folders.add_Click({$state.configure=$true;$form.Close()})
+ $folders=$trayMenu.Items.Add(@('Surse, OCR și index…','Sources, OCR and index…','Dossier et indexation…','Ordner und Index…','Carpeta e índice…')[$locale.SelectedIndex])
+ $folders.add_Click({Open-FindConfiguration})
+ if($VolumeJobs.Count -and $script:indexItem){
+  if($pauseFile){
+   $state.trayPause=$trayMenu.Items.Add('Pause')
+   $state.trayPause.add_Click({Switch-FindPause})
+   Update-FindPause
+  }
+  $trayStatus=$trayMenu.Items.Add($script:indexItem.Text)
+  $trayStatus.add_Click({Show-FindBar;Show-FindIndexStatus})
+ }
  }
  [void]$trayMenu.Items.Add([Windows.Forms.ToolStripSeparator]::new())
  $leave=$trayMenu.Items.Add(@('Închide Find','Quit Find','Quitter Find','Find beenden','Cerrar Find')[$locale.SelectedIndex])

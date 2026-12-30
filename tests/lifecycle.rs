@@ -43,7 +43,9 @@ fn lifecycle() {
     }
     fs::write(src.join("credentials.txt"), "excluded").unwrap();
     fs::write(src.join("a.txt"), "planet lunar orbit").unwrap();
-    assert_eq!(sync()["changed"], 1);
+    let initial = sync();
+    assert_eq!(initial["changed"], 1);
+    assert_eq!(initial["indexed"], 1);
     assert_eq!(sync()["reused"], 1);
     let first = query("planet");
     let id = &first["hits"][0]["id"];

@@ -162,3 +162,167 @@ fn watcher() {
     drop(db);
     fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn selected_folder_reconnect() {
+    let base = std::env::current_dir()
+        .unwrap()
+        .join("fixtures")
+        .join(format!(
+            "run-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let root = base.join("root");
+    let store = base.join("store");
+    let docs = root.join("docs");
+    let parked = base.join("parked");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("old.txt"), "old").unwrap();
+    fs::write(root.join("outside.txt"), "outside").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_havis-search-core"))
+        .env_remove("HAVIS_MODEL")
+        .env("HAVIS_DATA", &store)
+        .env("FIND_INCLUDE", &docs)
+        .env("FIND_INDEX_PROGRESS", "1")
+        .arg("watch")
+        .arg(&root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let output = child.stdout.take().unwrap();
+    let worker = Stop(child);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if tx
+                .send(serde_json::from_str::<Value>(&line).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(8))
+            .expect("scope timeout")
+    };
+    assert_eq!(next()["state"], "progress");
+    assert!((0..8).any(|_| next()["indexed"] == 1));
+    fs::rename(&docs, &parked).unwrap();
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("alien.txt"), "replacement").unwrap();
+    assert!((0..8).any(|_| next()["state"] == "offline"));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_millis(700)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    fs::write(parked.join("new.txt"), "reconnected").unwrap();
+    fs::rename(&docs, base.join("foreign")).unwrap();
+    fs::rename(&parked, &docs).unwrap();
+    assert!((0..8).any(|_| next()["indexed"] == 2));
+    let db = Catalog::open(&store).unwrap();
+    assert!(db.search("names", "new.txt").unwrap()["hits"][0]["id"].is_string());
+    for name in ["outside.txt", "alien.txt"] {
+        assert!(db.search("names", name).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+    drop(db);
+    drop(worker);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn pause_and_scope_profiles() {
+    let base = std::env::current_dir()
+        .unwrap()
+        .join("fixtures")
+        .join(format!(
+            "run-policy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let root = base.join("root");
+    let store = base.join("store");
+    let pause = base.join("pause");
+    let a = root.join("a");
+    let b = root.join("b");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("one.txt"), "secretword").unwrap();
+    fs::write(b.join("two.txt"), "visibleword").unwrap();
+    fs::write(b.join("fake.png"), "invalid image").unwrap();
+    fs::write(&pause, "").unwrap();
+    let make = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_havis-search-core"));
+        cmd.env_remove("HAVIS_MODEL")
+            .env_remove("HAVIS_NAMES_ONLY")
+            .env("HAVIS_DATA", &store)
+            .env("FIND_PAUSE_FILE", &pause)
+            .env("FIND_INDEX_PROGRESS", "1")
+            .env("FIND_INCLUDE", format!("{}|{}", a.display(), b.display()))
+            .env("FIND_MODES", "names|text")
+            .env("FIND_POWER", "eco")
+            .args(["index"])
+            .arg(&root)
+            .arg("--ocr");
+        cmd
+    };
+    let mut child = make().stdout(Stdio::piped()).spawn().unwrap();
+    thread::sleep(Duration::from_millis(450));
+    let held = child.try_wait().unwrap().is_none();
+    fs::remove_file(&pause).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(held && output.status.success());
+    let events: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(events.iter().any(|e| e["paused"] == true));
+    assert!(events.iter().any(|e| e["state"] == "resumed"));
+    assert_eq!(events.last().unwrap()["attempts"], 0);
+    let db = Catalog::open(&store).unwrap();
+    let count = |mode, q| {
+        db.search(mode, q).unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count("names", "one.txt"), 1);
+    assert_eq!(count("content", "secretword"), 0);
+    assert_eq!(count("content", "visibleword"), 1);
+    drop(db);
+    for mode in ["names", "wrong|text"] {
+        assert!(!make()
+            .env("FIND_MODES", mode)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    for profile in ["balanced", "fast"] {
+        assert!(make()
+            .env("FIND_POWER", profile)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    fs::remove_dir_all(base).unwrap();
+}

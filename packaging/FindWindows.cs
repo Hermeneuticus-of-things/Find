@@ -9,8 +9,8 @@ using System.Security.AccessControl;
 using System.Drawing;
 using Microsoft.Win32;
 
-[assembly: AssemblyVersion("0.4.2.0")]
-[assembly: AssemblyFileVersion("0.4.2.0")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
 #if SETUP
 [assembly: AssemblyProduct("Find Setup")]
 #else

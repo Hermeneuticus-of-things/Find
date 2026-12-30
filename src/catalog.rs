@@ -197,6 +197,29 @@ pub(crate) fn scopes(root: &Path) -> R<Vec<std::path::PathBuf>> {
     }
     Ok(paths)
 }
+pub(crate) fn wait_for_resume(dir: &Path, pause: Option<&Path>) -> R<std::time::Duration> {
+    let Some(path) = pause else {
+        return Ok(std::time::Duration::ZERO);
+    };
+    if !path.try_exists()? {
+        return Ok(std::time::Duration::ZERO);
+    }
+    let since = std::time::Instant::now();
+    if std::env::var("FIND_INDEX_PROGRESS").as_deref() == Ok("1") {
+        println!("{}", json!({"paused":true}));
+    }
+    while path.try_exists()? {
+        if dir.join("STOP").try_exists()? {
+            return Err("cancelled".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if std::env::var("FIND_INDEX_PROGRESS").as_deref() == Ok("1") {
+        println!("{}", json!({"state":"resumed"}));
+    }
+    Ok(since.elapsed())
+}
+
 pub fn update(dir: &Path, source: &Path, ocr: bool) -> R<Value> {
     sync_batch(dir, source, ocr, None)
 }
@@ -353,7 +376,7 @@ pub(crate) fn apply_limited(
         return Err("nested store".into());
     }
     fs::create_dir_all(dir)?;
-    let start = std::time::Instant::now();
+    let mut start = std::time::Instant::now();
     let model = if names_only {
         None
     } else {
@@ -431,11 +454,15 @@ pub(crate) fn apply_limited(
     if tx.query_row("SELECT root FROM source", [], |r| r.get::<_, String>(0))? != label {
         return Err("different source, select separate storage".into());
     }
+    let modes = std::env::var("FIND_MODES").unwrap_or_default();
     let plan = crate::journal::plan(
         &tx,
         &root,
         feed,
-        &format!("v4-{ocr_profile}-{hash}-{}", model.map_or(0, |m| m.dim)),
+        &format!(
+            "v4-{ocr_profile}-{hash}-{}-{modes}",
+            model.map_or(0, |m| m.dim)
+        ),
     )?;
     let dirty = requested.or(plan.paths.as_ref());
     let full = requested.is_none() && plan.full;
@@ -459,6 +486,27 @@ pub(crate) fn apply_limited(
     let mut failed = 0;
     let (mut changed, mut reused, mut renamed, mut recognized) = (0, 0, 0, 0);
     let allowed = scopes(&root)?;
+
+    let mut rules = Vec::new();
+    if !modes.is_empty() {
+        let values: Vec<_> = modes.split('|').collect();
+        if values.len() != allowed.len() {
+            return Err("ambiguous source policy".into());
+        }
+        for (folder, mode) in allowed.iter().zip(values) {
+            if !matches!(mode, "inherit" | "names" | "text") {
+                return Err("invalid source policy".into());
+            }
+            rules.push((folder.clone(), mode));
+        }
+    }
+    let pause = std::env::var_os("FIND_PAUSE_FILE").map(std::path::PathBuf::from);
+    let delay = match std::env::var("FIND_POWER").as_deref() {
+        Ok("eco") => 16,
+        Ok("balanced") => 3,
+        _ => 0,
+    };
+    let mut steps = 0usize;
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Some(changes) = dirty {
         for p in changes {
@@ -514,8 +562,21 @@ pub(crate) fn apply_limited(
     let progressive = volume && full && feed.is_none() && limit.is_none();
     let mut published = 0usize;
     let mut checkpoint = std::time::Instant::now();
+    let report = std::env::var("FIND_INDEX_PROGRESS").as_deref() == Ok("1");
+    let mut tick = std::time::Instant::now();
+    let mut visited = 0usize;
+    let mut text_files = 0usize;
+    let mut extracted = 0usize;
+    let mut attempts = 0usize;
+    let mut nonempty = 0usize;
     let mut processed = 0usize;
     let mut paused = false;
+    if report && full {
+        println!(
+            "{}",
+            json!({"state":"progress","full":true,"visited":0,"elapsed_ms":start.elapsed().as_millis()})
+        );
+    }
     'scan: for subtree in roots {
         for entry in walkdir::WalkDir::new(subtree)
             .follow_root_links(false)
@@ -528,6 +589,20 @@ pub(crate) fn apply_limited(
                         && e.metadata().map_or(true, |m| !link(&m))
             })
         {
+            if steps % 32 == 0 {
+                start += wait_for_resume(dir, pause.as_deref())?;
+                if delay > 0 && steps > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+            }
+            steps += 1;
+            if report && tick.elapsed().as_secs() >= 1 {
+                println!(
+                    "{}",
+                    json!({"state":"progress","full":full,"visited":visited,"changed":changed,"reused":reused,"extracted":extracted,"text_files":text_files,"attempts":attempts,"ocr":recognized,"nonempty":nonempty,"failed":failed,"skipped":skipped,"elapsed_ms":start.elapsed().as_millis()})
+                );
+                tick = std::time::Instant::now();
+            }
             if limit.is_some()
                 && (dir.join("STOP").try_exists()?
                     || (processed > 0 && start.elapsed().as_secs() >= 30)
@@ -614,11 +689,27 @@ pub(crate) fn apply_limited(
                 .unwrap_or("")
                 .to_lowercase();
             let image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp");
+            let mode = if rules.is_empty() {
+                "inherit"
+            } else {
+                rules
+                    .iter()
+                    .find(|(base, _)| p.starts_with(base))
+                    .ok_or("file outside source policy")?
+                    .1
+            };
+            let ocr = ocr && mode == "inherit";
+            let pictures = pictures && ocr;
             let metadata_only = names_only
+                || mode == "names"
                 || directory_matches(p.parent().unwrap_or(&root), &name_dirs)
                 || meta.len() > max_mb * 1048576;
             let profile = if ext == "pdf" {
-                format!("{ocr_profile}-{pages}")
+                if ocr {
+                    format!("{ocr_profile}-{pages}")
+                } else {
+                    "off-0".to_owned()
+                }
             } else if image && pictures {
                 ocr_profile.clone()
             } else {
@@ -641,6 +732,7 @@ pub(crate) fn apply_limited(
                 profile
             );
             tx.execute("INSERT INTO seen VALUES(?)", [&id])?;
+            visited += 1;
             let old = tx
                 .query_row("SELECT stamp,path FROM files WHERE id=?", [&id], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -700,6 +792,7 @@ pub(crate) fn apply_limited(
                 {
                     let mut data = Vec::new();
                     (&mut file).take(2097153).read_to_end(&mut data)?;
+                    extracted += 1;
                     match crate::extract::plain(&data) {
                         Ok(text) => body = text,
                         Err(_) => failed += 1,
@@ -710,6 +803,7 @@ pub(crate) fn apply_limited(
                 {
                     let mut data = Vec::new();
                     (&mut file).take(8388609).read_to_end(&mut data)?;
+                    extracted += 1;
                     match crate::extract::pages(&ext, data) {
                         Ok(mut parts) => {
                             #[cfg(windows)]
@@ -718,8 +812,10 @@ pub(crate) fn apply_limited(
                                 for (i, page) in parts.iter_mut().enumerate() {
                                     if page.trim().is_empty() && count < pages {
                                         count += 1;
+                                        attempts += 1;
                                         match recognize(p, Some(i + 1)) {
                                             Ok(t) => {
+                                                nonempty += usize::from(!t.trim().is_empty());
                                                 *page = t;
                                                 recognized += 1
                                             }
@@ -737,8 +833,11 @@ pub(crate) fn apply_limited(
                         Err(_) => failed += 1,
                     }
                 } else if image && pictures && ocr && meta.len() <= 8388608 {
+                    extracted += 1;
+                    attempts += 1;
                     match recognize(p, None) {
                         Ok(t) => {
+                            nonempty += usize::from(!t.trim().is_empty());
                             body = t;
                             recognized += 1
                         }
@@ -768,6 +867,7 @@ pub(crate) fn apply_limited(
                     model.as_ref().map(|m| m.encode(&body)).unwrap_or_default()
                 ],
             )?;
+            text_files += usize::from(!body.trim().is_empty());
             if failed > before_failed {
                 tx.execute(
                     "INSERT OR REPLACE INTO failures VALUES(?,?)",
@@ -799,9 +899,15 @@ pub(crate) fn apply_limited(
     tx.execute_batch("CREATE TABLE IF NOT EXISTS revision(slot INTEGER PRIMARY KEY, generation INTEGER); INSERT INTO revision VALUES(1,1) ON CONFLICT(slot) DO UPDATE SET generation=generation+1;")?;
     guard(true)?;
     verify_binding(&tx, &root)?;
+    let indexed: Option<i64> = if full {
+        Some(tx.query_row("SELECT COUNT(*) FROM files", [], |row| row.get(0))?)
+    } else {
+        None
+    };
+    let outstanding: i64 = tx.query_row("SELECT COUNT(*) FROM failures", [], |row| row.get(0))?;
     tx.commit()?;
     Ok(
-        json!({"paused":false,"skipped":skipped,"elapsed_ms":start.elapsed().as_millis(),"processed":processed,"backend":if requested.is_some(){"watch"}else{plan.mode},"full":full,"reembedded":reembedded,"failed":failed,"changed":changed,"reused":reused,"renamed":renamed,"removed":removed,"ocr":recognized}),
+        json!({"paused":false,"indexed":indexed,"outstanding":outstanding,"visited":visited,"attempts":attempts,"nonempty":nonempty,"extracted":extracted,"text_files":text_files,"skipped":skipped,"elapsed_ms":start.elapsed().as_millis(),"processed":processed,"backend":if requested.is_some(){"watch"}else{plan.mode},"full":full,"reembedded":reembedded,"failed":failed,"changed":changed,"reused":reused,"renamed":renamed,"removed":removed,"ocr":recognized}),
     )
 }
 
@@ -862,6 +968,9 @@ pub(crate) fn wait_limited(mut child: std::process::Child) -> R<String> {
 }
 
 fn recognize(path: &Path, page: Option<usize>) -> R<String> {
+    if std::env::var("FIND_OCR_UNAVAILABLE").as_deref() == Ok("1") {
+        return Err("OCR resources unavailable".into());
+    }
     #[cfg(windows)]
     if page.is_none() {
         if let Ok(profile) = std::env::var("FIND_OCR") {
@@ -1277,3 +1386,40 @@ pub fn recover(dir: &Path) -> R<Value> {
 
 #[path = "listing.rs"]
 pub mod listing;
+
+#[test]
+fn indexing_counters() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("fixtures")
+        .join(format!(
+            "run-stats-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+    let docs = dir.join("docs");
+    let store = dir.join("db");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("a.txt"), "one").unwrap();
+    fs::write(docs.join("b.txt"), " ").unwrap();
+    fs::write(docs.join("c.png"), "placeholder").unwrap();
+    fs::write(docs.join("d.txt"), [0, 0, 0, 0, 0]).unwrap();
+    let first = update(&store, &docs, false).unwrap();
+    assert_eq!(first["visited"], 4);
+    assert_eq!(first["extracted"], 3);
+    assert_eq!(first["text_files"], 1);
+    assert_eq!(first["attempts"], 0);
+    assert_eq!(first["outstanding"], 1);
+    let next = update(&store, &docs, false).unwrap();
+    assert_eq!(next["reused"], 4);
+    assert_eq!(next["extracted"], 0);
+    assert_eq!(next["outstanding"], 1);
+    fs::write(docs.join("d.txt"), "valid text repaired").unwrap();
+    let repaired = update(&store, &docs, false).unwrap();
+    assert_eq!(repaired["outstanding"], 0);
+    assert_eq!(repaired["text_files"], 1);
+    fs::remove_dir_all(dir).unwrap();
+}
