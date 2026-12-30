@@ -211,16 +211,32 @@ fn exchange(
                             }
                         }
 
+                        let mut catalogs = vec![];
+                        let mut bare = false;
                         for d in selected.chars() {
                             let label = d.to_string();
                             if let Ok(c) = Catalog::open(&base.join(&label)) {
                                 if c.catalog_id().is_ok() {
-                                    next.collect(&c, &label, q, mode, ext, since)?;
+                                    bare=bare || havis_search_core::catalog::listing::Listing::extension_query(&c,q)?;
+                                    catalogs.push((label, c));
                                 }
                             }
                         }
+                        let expanded = if bare { format!(".{q}") } else { q.to_owned() };
+                        for (label, c) in catalogs {
+                            next.collect(&c, &label, &expanded, mode, ext, since)?;
+                        }
                     } else {
-                        next.collect(db.ok_or("no catalog")?, "", q, mode, ext, since)?
+                        let c = db.ok_or("no catalog")?;
+                        let q = q.trim();
+                        let expanded =
+                            if havis_search_core::catalog::listing::Listing::extension_query(c, q)?
+                            {
+                                format!(".{q}")
+                            } else {
+                                q.to_owned()
+                            };
+                        next.collect(c, "", &expanded, mode, ext, since)?
                     }
                     next.sort(r["sort"].as_str().unwrap_or("name"));
                     listing = Some(next);

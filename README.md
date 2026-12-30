@@ -4,7 +4,11 @@ Local file and Start menu search for Windows. Rust and SQLite index with a compa
 
 > **Downloads paused.** Microsoft Defender quarantined a download of Find-Setup.exe as Trojan:Win32/Sabsik.EN.A!ml before the 0.4.2 upload. Both preview installers are withheld pending review. Keep protection enabled and do not restore quarantined files. GitHub update checks cannot retrieve a package during this pause.
 
-## 0.5.0 source preview
+## 0.5.1 source preview
+
+In the desktop search bar, type .exe to list executable filenames only. A text file mentioning .exe or a file named program.exe.txt is excluded. Extension matching ignores case. Use .jpg .jpeg for either suffix, holiday .jpg to narrow a search, or .tar.gz for a compound suffix. A single unprefixed word matching an indexed extension also filters by type. Quote it ("log") for a word search.
+
+## 0.5.0 settings
 
 This revision is for source review. No binary release is available. The updater requires an enrolled Authenticode signer. No signer has been enrolled.
 

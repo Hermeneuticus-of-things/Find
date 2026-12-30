@@ -17,8 +17,23 @@ pub struct Listing {
     sources: Vec<(PathBuf, String)>,
     term: String,
     preview: bool,
+    extension_query: bool,
 }
 impl Listing {
+    pub fn extension_query(db: &Catalog, text: &str) -> R<bool> {
+        if text.is_empty()
+            || !text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '+' | '-'))
+        {
+            return Ok(false);
+        }
+        Ok(db.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE tag=?1)",
+            [text.to_lowercase()],
+            |r| r.get(0),
+        )?)
+    }
     pub fn collect(
         &mut self,
         db: &Catalog,
@@ -37,6 +52,37 @@ impl Listing {
         }
         let source = self.sources.len();
         self.sources.push((root, drive.to_owned()));
+        // A standalone dotted token filters the final filename, never the body or a folder.
+        let (suffixes, words): (Vec<_>, Vec<_>) = q.split_whitespace().partition(|word| {
+            word.strip_prefix('.').is_some_and(|tail| {
+                tail.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '+'))
+                })
+            })
+        });
+        if q.len() > 512 || suffixes.len() + words.len() > 32 {
+            return Err("invalid query".into());
+        }
+        self.extension_query = !suffixes.is_empty() || !ext.is_empty();
+        let remainder;
+        let q = if suffixes.is_empty() {
+            q
+        } else {
+            remainder = words.join(" ");
+            &remainder
+        };
+        let mode = if q.is_empty() && !suffixes.is_empty() {
+            "names"
+        } else {
+            mode
+        };
+        let q = q
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(q);
         self.term = q.to_owned();
         self.preview = mode == "preview";
         let mut args = vec![];
@@ -73,6 +119,20 @@ impl Listing {
                 args.push(term.to_string())
             }
             clauses.push(predicate);
+        }
+        if !suffixes.is_empty() {
+            let mut filters = Vec::new();
+            for suffix in suffixes {
+                let n = args.len() + 2;
+                if suffix[1..].contains('.') {
+                    filters.push(format!("substr(f.folded,-length(?{n}))=?{n}"));
+                    args.push(suffix.to_lowercase());
+                } else {
+                    filters.push(format!("f.tag=?{n}"));
+                    args.push(suffix[1..].to_lowercase());
+                }
+            }
+            clauses.push(format!("({})", filters.join(" OR ")));
         }
         if !ext.is_empty() {
             args.push(format!(",{},", ext.to_lowercase()));
@@ -159,6 +219,8 @@ impl Listing {
             }
             hits.push(hit)
         }
-        Ok(json!({"total":self.rows.len(),"offset":offset,"hits":hits,"ready":self.sources.len()}))
+        Ok(
+            json!({"extensionQuery":self.extension_query,"total":self.rows.len(),"offset":offset,"hits":hits,"ready":self.sources.len()}),
+        )
     }
 }

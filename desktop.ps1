@@ -553,7 +553,7 @@ function Update-HavisResults{
    $list.VirtualListSize=0
    $state.rows.Clear();$state.pages.Clear();$state.waiting.Clear()
    $state.apps=@()
-   if($appsButton.Checked -and ($box.Text.Trim() -or $state.expanded)){
+   if(!$response.result.extensionQuery -and $appsButton.Checked -and ($box.Text.Trim() -or $state.expanded) -and $box.Text -notmatch '(?:^|\s)\.[\p{L}\p{N}_+-]+(?:\.[\p{L}\p{N}_+-]+)*(?:\s|$)' -and !($state.expanded -and $extension.Text.Trim())){
     foreach($app in $programs){
      if($app.Name.IndexOf($box.Text.Trim(),[StringComparison]::OrdinalIgnoreCase) -ge 0){
       $appRow=[Windows.Forms.ListViewItem]::new([string]$app.Name)
